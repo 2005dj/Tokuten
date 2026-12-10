@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 
 # ---------------- settings ----------------
 URL = os.environ["PRODUCT_URL"]
-SIZES = ["28.5", "29.0"]           # sizes exactly as shown on the page
+SIZES = ["27.5"]           # sizes exactly as shown on the page
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
 # ------------------------------------------
 
