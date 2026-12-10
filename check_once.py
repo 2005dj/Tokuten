@@ -1,21 +1,59 @@
-"""Cloud version: checks once and exits. GitHub Actions runs it on a schedule.
+"""Checks the size boxes once and exits. GitHub Actions runs it on a schedule.
 
-How it decides: clicks the size, then reads the main buy button.
-"ADD TO CART" (clickable) = in stock. "SOLD OUT" / disabled = sold out.
+Sold-out sizes on the page are grey with a diagonal slash; in-stock sizes are white.
+This reads the colour/slash of the size box directly - no clicking.
 """
 
 import os
-import re
 import datetime as dt
 
 import requests
 from playwright.sync_api import sync_playwright
 
 URL = os.environ["PRODUCT_URL"]
-NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip()
-SIZES = ["27.0"]  # size exactly as shown on the page
+NTFY_TOPIC = os.environ["NTFY_TOPIC"]
+SIZES = ["27.0"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
 
-CTA_TEXT = re.compile(r"add to (cart|bag)|sold out|out of stock|notify", re.I)
+JS = r"""
+(size) => {
+  // find the smallest element whose text is exactly the size
+  const all = Array.from(document.querySelectorAll('body *'));
+  const hits = all.filter(e => (e.textContent || '').trim() === size &&
+      !Array.from(e.children).some(c => (c.textContent || '').trim() === size));
+  if (!hits.length) return null;
+  const el = hits.find(e => e.offsetParent !== null) || hits[0];
+
+  const rgb = s => { const m = (s || '').match(/[\d.]+/g); return m ? m.slice(0, 4).map(Number) : null; };
+  const isGreyBg = s => { const c = rgb(s); if (!c) return false;
+      if (c.length === 4 && c[3] === 0) return false;
+      const [r, g, b] = c; return r < 245 && r > 150 && Math.abs(r - g) < 15 && Math.abs(g - b) < 15; };
+  const isLightText = s => { const c = rgb(s); if (!c) return false;
+      const [r, g, b] = c; return r > 140 && g > 140 && b > 140; };
+
+  const reasons = [];
+  // text colour of the label itself (available = dark text, sold out = light grey)
+  if (isLightText(getComputedStyle(el).color)) reasons.push('light grey text ' + getComputedStyle(el).color);
+
+  let n = el;
+  for (let k = 0; k < 4 && n && n !== document.body; k++, n = n.parentElement) {
+    const cs = getComputedStyle(n);
+    const cls = (typeof n.className === 'string' ? n.className : '') + ' ' + (n.getAttribute('data-state') || '');
+    if (/disabled|sold|unavailable|out-?of-?stock|\boos\b|inactive|notify/i.test(cls)) reasons.push('class "' + cls.trim() + '"');
+    if (n.disabled === true || n.getAttribute('aria-disabled') === 'true') reasons.push('disabled');
+    if (isGreyBg(cs.backgroundColor)) reasons.push('grey background ' + cs.backgroundColor);
+    if (/gradient|url\(/.test(cs.backgroundImage)) reasons.push('slash background');
+    for (const p of ['::before', '::after']) {
+      const ps = getComputedStyle(n, p);
+      if (ps.content !== 'none' && (/gradient/.test(ps.backgroundImage) || (ps.transform && ps.transform !== 'none')))
+        reasons.push('slash ' + p);
+    }
+    if (n.querySelector && n.querySelector('svg line, svg path')) reasons.push('slash svg');
+    if (parseFloat(cs.opacity) < 0.7) reasons.push('faded opacity ' + cs.opacity);
+    if (cs.textDecorationLine.includes('line-through')) reasons.push('strikethrough');
+  }
+  return reasons;
+}
+"""
 
 
 def notify(msg: str) -> None:
@@ -29,72 +67,45 @@ def notify(msg: str) -> None:
         )
         print(f"  push sent, ntfy replied {r.status_code}")
     except Exception as e:
-        print(f"  push failed: {e}")
-
-
-def dismiss_popups(page) -> None:
-    for label in ["Accept All", "Accept all", "Accept", "I Accept", "Agree", "OK", "Close"]:
-        try:
-            btn = page.get_by_role("button", name=label, exact=True)
-            if btn.count() and btn.first.is_visible():
-                btn.first.click(timeout=2000)
-                page.wait_for_timeout(500)
-        except Exception:
-            pass
-
-
-def read_buy_button(page):
-    """Returns (in_stock: bool|None, button_text)."""
-    buttons = page.locator("button").filter(has_text=CTA_TEXT)
-    for i in range(buttons.count()):
-        b = buttons.nth(i)
-        if not b.is_visible():
-            continue
-        text = b.inner_text().strip()
-        low = text.lower()
-        if "sold out" in low or "out of stock" in low or "notify" in low:
-            return False, text
-        if b.is_disabled() or b.get_attribute("aria-disabled") == "true":
-            return False, text
-        return True, text
-    return None, ""
-
-
-def size_in_stock(page, size: str):
-    """True = can add to cart, False = sold out, None = couldn't tell."""
-    loc = page.get_by_text(size, exact=True)
-    if loc.count() == 0:
-        print(f"  size {size}: button not found on page")
-        return None
-    try:
-        loc.first.scroll_into_view_if_needed(timeout=5000)
-        loc.first.click(force=True, timeout=5000)
-    except Exception as e:
-        print(f"  size {size}: couldn't click it ({e})")
-        return None
-    page.wait_for_timeout(2500)
-    ok, text = read_buy_button(page)
-    print(f"  size {size}: buy button says '{text}' -> {ok}")
-    return ok
+        print(f"  (push failed: {e})")
 
 
 def main() -> None:
+    result = {}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page(viewport={"width": 1400, "height": 1000})
-        page.goto(URL, wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(5000)
-        dismiss_popups(page)
-        result = {s: size_in_stock(page, s) for s in SIZES}
-        page.screenshot(path="screenshot.png", full_page=False)
+        page = browser.new_page(
+            viewport={"width": 1280, "height": 1800},
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"),
+        )
+        page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(8000)  # let the size grid render
+        page.mouse.wheel(0, 600)
+        page.wait_for_timeout(1500)
+        page.screenshot(path="screenshot.png", full_page=True)
+
+        for size in SIZES:
+            reasons = page.evaluate(JS, size)
+            if reasons is None:
+                print(f"  size {size}: not found on page")
+                result[size] = None
+            elif reasons:
+                print(f"  size {size}: sold out {reasons}")
+                result[size] = False
+            else:
+                print(f"  size {size}: IN STOCK (white box, no slash)")
+                result[size] = True
+
+        if all(v is None for v in result.values()):
+            print("  page title:", page.title())
+            print("  page text:", page.inner_text("body")[:400].replace("\n", " | "))
         browser.close()
 
     print(dt.datetime.now().isoformat(timespec="minutes"), result)
     for size, ok in result.items():
         if ok:
             notify(f"Size {size} is IN STOCK - go go go")
-    if all(v is None for v in result.values()):
-        print("couldn't tell - check screenshot.png in the run's Artifacts")
 
 
 if __name__ == "__main__":
