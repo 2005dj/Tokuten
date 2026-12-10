@@ -1,18 +1,17 @@
-
 name: Tokuten restock check
- 
+
 on:
   schedule:
     - cron: "0 */5 * * *"   # every 5 hours
-  workflow_dispatch:          # lets you run it manually to test
- 
+  workflow_dispatch:         # lets you run it manually to test
+
 jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install playwright requests
@@ -21,4 +20,9 @@ jobs:
         env:
           PRODUCT_URL: ${{ secrets.PRODUCT_URL }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
- 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot
+          path: screenshot.png
+          if-no-files-found: ignore
