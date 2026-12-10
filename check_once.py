@@ -13,7 +13,7 @@ from playwright.sync_api import sync_playwright
 
 URL = os.environ["PRODUCT_URL"]
 NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip()
-SIZES = ["27.5"]  # size exactly as shown on the page
+SIZES = ["27.0"]  # size exactly as shown on the page
 
 CTA_TEXT = re.compile(r"add to (cart|bag)|sold out|out of stock|notify", re.I)
 
