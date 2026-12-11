@@ -13,7 +13,7 @@ URL = os.environ["PRODUCT_URL"]
 NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip().split("/")[-1]  # tolerate spaces/newlines or a full ntfy.sh URL
 
 # To test detection, temporarily use ["26.5", "27.5"] (26.5 is in stock, 27.5 sold out).
-SIZES = ["27.5"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
+SIZES = ["26.0"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
 
 JS = r"""
 (size) => {
