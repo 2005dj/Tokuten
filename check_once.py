@@ -27,6 +27,8 @@ JS = r"""
           .find(e => (e.getAttribute('data-sku') || '').endsWith('_' + size));
   if (!el) return null;
   const cls = el.className;
+  // "size-option-pending" = the site hasn't loaded stock yet -> unknown, never "in stock"
+  if (/pending/i.test(cls) || !el.getAttribute('data-sku')) return {pending: true, reasons: [], info: 'pending class "' + cls + '"'};
   const reasons = soldRe.test(cls) || el.disabled ? ['class "' + cls + '"'] : [];
   return {reasons, info: el.tagName.toLowerCase() + ' ' + (el.getAttribute('data-sku') || '') + ' class "' + cls + '"'};
 }
@@ -64,8 +66,14 @@ def main() -> None:
             print("  WARNING: site redirected away from PRODUCT_URL - checking a different store/page")
         try:
             page.wait_for_selector("input.swatch-option, li.size-option", state="attached", timeout=30000)
+            # wait until the site has filled in stock for every size (no "pending" tiles left)
+            page.wait_for_function(
+                """() => { const t = document.querySelectorAll('input.swatch-option, li.size-option');
+                           return t.length > 0 && Array.from(t).every(e =>
+                               !/pending/i.test(e.className) && e.getAttribute('data-sku')); }""",
+                timeout=45000)
         except Exception:
-            print("  size grid never appeared")
+            print("  stock status never finished loading")
         page.wait_for_timeout(2000)
         page.mouse.wheel(0, 600)
         page.wait_for_timeout(1500)
@@ -76,6 +84,10 @@ def main() -> None:
             reasons = None if res is None else res["reasons"]
             if res is not None:
                 print(f"  size {size}: checked {res['info']}")
+            if res is not None and res.get("pending"):
+                print(f"  size {size}: stock not loaded yet - skipping, no alert")
+                result[size] = None
+                continue
             if reasons is None:
                 print(f"  size {size}: not found on page")
                 result[size] = None
