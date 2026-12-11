@@ -1,7 +1,6 @@
 """Checks the size boxes once and exits. GitHub Actions runs it on a schedule.
 
-Sold-out sizes on the page are grey with a diagonal slash; in-stock sizes are white.
-This reads the size box itself (and nothing outside it) - no clicking.
+Sold-out tiles carry the class "cross-outofstock-size" / "button-soldout-custom" - no clicking.
 """
 
 import os
@@ -11,50 +10,21 @@ import requests
 from playwright.sync_api import sync_playwright
 
 URL = os.environ["PRODUCT_URL"]
-NTFY_TOPIC = os.environ["NTFY_TOPIC"]
+NTFY_TOPIC = os.environ["NTFY_TOPIC"].strip().split("/")[-1]  # tolerate spaces/newlines or a full ntfy.sh URL
 
-# TEST: 26.5 is in stock (should alert), 27.5 is sold out (should not).
-# After the test push arrives, change this to ["27.5"].
-SIZES = ["26.5", "27.5"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
+# To test detection, temporarily use ["26.5", "27.5"] (26.5 is in stock, 27.5 sold out).
+SIZES = ["27.5"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
 
 JS = r"""
 (size) => {
-  // every visible element whose full text is exactly the size
-  const hits = Array.from(document.querySelectorAll('body *')).filter(e =>
-      (e.textContent || '').trim() === size && e.offsetParent !== null);
-  if (!hits.length) return null;
-  // the size box = the outermost of those (its parent contains other text)
-  const boxes = hits.filter(e => !hits.includes(e.parentElement));
-  const box = boxes.find(e => e.getBoundingClientRect().width > 30) || boxes[0];
-  const label = hits.find(e => !Array.from(e.children).some(c => hits.includes(c))) || box;
-
-  const rgb = s => { const m = (s || '').match(/[\d.]+/g); return m ? m.slice(0, 4).map(Number) : null; };
-  const isGreyBg = s => { const c = rgb(s); if (!c) return false;
-      if (c.length === 4 && c[3] === 0) return false;
-      const [r, g, b] = c; return r < 245 && r > 150 && Math.abs(r - g) < 15 && Math.abs(g - b) < 15; };
-  const isLightText = s => { const c = rgb(s); if (!c) return false;
-      const [r, g, b] = c; return r > 140 && g > 140 && b > 140; };
-
+  // the real size tiles: <li class="size-option ..." data-sku="1183C430_020_27.5">
+  const li = Array.from(document.querySelectorAll('li.size-option'))
+      .find(e => (e.getAttribute('data-sku') || '').endsWith('_' + size) || e.textContent.trim() === size);
+  if (!li) return null;
+  const cls = li.className;
   const reasons = [];
-  const els = [box, ...box.querySelectorAll('*')];   // only this box, nothing outside
-  for (const n of els) {
-    const cls = (typeof n.className === 'string' ? n.className : '') + ' ' + (n.getAttribute('data-state') || '');
-    if (/disabled|sold|unavailable|out-?of-?stock|\boos\b|inactive/i.test(cls)) reasons.push('class "' + cls.trim() + '"');
-    if (n.disabled === true || n.getAttribute('aria-disabled') === 'true') reasons.push('disabled');
-  }
-  const cs = getComputedStyle(box);
-  if (isGreyBg(cs.backgroundColor)) reasons.push('grey background ' + cs.backgroundColor);
-  if (/gradient/.test(cs.backgroundImage)) reasons.push('slash background');
-  if (parseFloat(cs.opacity) < 0.7) reasons.push('faded ' + cs.opacity);
-  if (box.querySelector('svg line, svg path')) reasons.push('slash svg');
-  for (const p of ['::before', '::after']) {
-    const ps = getComputedStyle(box, p);
-    if (ps.content !== 'none' && /gradient/.test(ps.backgroundImage)) reasons.push('slash ' + p);
-  }
-  const ls = getComputedStyle(label);
-  if (isLightText(ls.color)) reasons.push('light grey text ' + ls.color);
-  if (ls.textDecorationLine.includes('line-through')) reasons.push('strikethrough');
-  return reasons;
+  if (/outofstock|soldout|disabled|unavailable/i.test(cls)) reasons.push('class "' + cls + '"');
+  return {reasons, info: 'li ' + li.getAttribute('data-sku') + ' class "' + cls + '"'};
 }
 """
 
@@ -74,6 +44,8 @@ def notify(msg: str) -> None:
 
 
 def main() -> None:
+    if os.environ.get("TEST_PUSH") == "1":
+        notify("Test push from GitHub Actions")
     result = {}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -83,13 +55,23 @@ def main() -> None:
                         "(KHTML, like Gecko) Chrome/131.0 Safari/537.36"),
         )
         page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(8000)  # let the size grid render
+        print("  landed on:", page.url)
+        if page.url.split("?")[0].rstrip("/") != URL.split("?")[0].rstrip("/"):
+            print("  WARNING: site redirected away from PRODUCT_URL - checking a different store/page")
+        try:
+            page.wait_for_selector("li.size-option", state="attached", timeout=30000)
+        except Exception:
+            print("  size grid never appeared")
+        page.wait_for_timeout(2000)
         page.mouse.wheel(0, 600)
         page.wait_for_timeout(1500)
         page.screenshot(path="screenshot.png", full_page=True)
 
         for size in SIZES:
-            reasons = page.evaluate(JS, size)
+            res = page.evaluate(JS, size)
+            reasons = None if res is None else res["reasons"]
+            if res is not None:
+                print(f"  size {size}: checked {res['info']}")
             if reasons is None:
                 print(f"  size {size}: not found on page")
                 result[size] = None
@@ -97,7 +79,7 @@ def main() -> None:
                 print(f"  size {size}: sold out {reasons}")
                 result[size] = False
             else:
-                print(f"  size {size}: IN STOCK (white box, no slash)")
+                print(f"  size {size}: IN STOCK")
                 result[size] = True
 
         if all(v is None for v in result.values()):
