@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 URL = os.environ["PRODUCT_URL"]
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
-SIZES = ["27.5"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
+SIZES = ["26.5"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
 
 JS = r"""
 (size) => {
