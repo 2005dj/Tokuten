@@ -1,6 +1,6 @@
 """Checks the size boxes once and exits. GitHub Actions runs it on a schedule.
 
-Sold-out tiles carry the class "cross-outofstock-size" / "button-soldout-custom" - no clicking.
+Sold-out sizes carry the class "button-soldout-custom" (desktop and mobile layouts) - no clicking.
 """
 
 import os
@@ -17,14 +17,18 @@ SIZES = ["27.5"]  # write sizes exactly as on the page, e.g. "27.0" not "27"
 
 JS = r"""
 (size) => {
-  // the real size tiles: <li class="size-option ..." data-sku="1183C430_020_27.5">
-  const li = Array.from(document.querySelectorAll('li.size-option'))
-      .find(e => (e.getAttribute('data-sku') || '').endsWith('_' + size) || e.textContent.trim() === size);
-  if (!li) return null;
-  const cls = li.className;
-  const reasons = [];
-  if (/outofstock|soldout|disabled|unavailable/i.test(cls)) reasons.push('class "' + cls + '"');
-  return {reasons, info: 'li ' + li.getAttribute('data-sku') + ' class "' + cls + '"'};
+  // Desktop layout: <input class="swatch-option ... custom-disabled button-soldout-custom"
+  //                  data-option-label="27.5" data-sku="1183C430_020_27.5"> + <label>27.5</label>
+  // Mobile layout:  <li class="size-option ... cross-outofstock-size button-soldout-custom" data-sku="..._27.5">
+  const soldRe = /soldout|outofstock|custom-disabled/i;
+  const el =
+      document.querySelector('input.swatch-option[data-option-label="' + size + '"]') ||
+      Array.from(document.querySelectorAll('input.swatch-option, li.size-option'))
+          .find(e => (e.getAttribute('data-sku') || '').endsWith('_' + size));
+  if (!el) return null;
+  const cls = el.className;
+  const reasons = soldRe.test(cls) || el.disabled ? ['class "' + cls + '"'] : [];
+  return {reasons, info: el.tagName.toLowerCase() + ' ' + (el.getAttribute('data-sku') || '') + ' class "' + cls + '"'};
 }
 """
 
@@ -35,7 +39,7 @@ def notify(msg: str) -> None:
         r = requests.post(
             f"https://ntfy.sh/{NTFY_TOPIC}",
             data=msg.encode(),
-            headers={"Title": "Tokuten restock", "Priority": "urgent", "Click": URL},
+            headers={"Title": "Tokuten restock", "Priority": "high", "Tags": "athletic_shoe", "Click": URL},
             timeout=10,
         )
         print(f"  push sent, ntfy replied {r.status_code}")
@@ -59,7 +63,7 @@ def main() -> None:
         if page.url.split("?")[0].rstrip("/") != URL.split("?")[0].rstrip("/"):
             print("  WARNING: site redirected away from PRODUCT_URL - checking a different store/page")
         try:
-            page.wait_for_selector("li.size-option", state="attached", timeout=30000)
+            page.wait_for_selector("input.swatch-option, li.size-option", state="attached", timeout=30000)
         except Exception:
             print("  size grid never appeared")
         page.wait_for_timeout(2000)
