@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 */5 * * *"   # every 5 hours
   workflow_dispatch:         # lets you run it manually to test
+    inputs:
+      test_push:
+        description: "Send a test notification"
+        type: boolean
+        default: true
 
 jobs:
   check:
@@ -20,6 +25,7 @@ jobs:
         env:
           PRODUCT_URL: ${{ secrets.PRODUCT_URL }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TEST_PUSH: ${{ inputs.test_push && '1' || '0' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
